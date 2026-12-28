@@ -61,9 +61,14 @@ if (-not $EngineDir) {
 
     $assoc   = (Get-Content -LiteralPath $uproject.FullName -Raw | ConvertFrom-Json).EngineAssociation
     $regPath = "HKLM:\SOFTWARE\EpicGames\Unreal Engine\$assoc"
-    if (-not (Test-Path $regPath)) { throw "Engine '$assoc' is not registered on this machine." }
-
-    $EngineDir = (Get-ItemProperty -Path $regPath).InstalledDirectory
+    if (Test-Path $regPath) {
+        $EngineDir = (Get-ItemProperty -Path $regPath).InstalledDirectory
+    } else {
+        # Source builds and some preview installs are only registered per user.
+        $builds = Get-Item -LiteralPath 'HKCU:\SOFTWARE\Epic Games\Unreal Engine\Builds' -ErrorAction SilentlyContinue
+        if ($assoc -and $builds) { $EngineDir = $builds.GetValue($assoc) }
+    }
+    if (-not $EngineDir) { throw "Engine '$assoc' is not registered on this machine." }
 }
 
 $sourceDir = Join-Path $EngineDir 'Engine\Source'
@@ -117,7 +122,17 @@ foreach ($header in $headers) {
     # opens, and UCLASS specifiers frequently wrap across several lines. Balancing
     # parentheses is therefore load-bearing: keying off the opening line reports
     # false mismatches on every multi-line UCLASS in the engine.
+    $disabled = 0  # nesting depth inside an '#if 0' block, which UHT never sees
     for ($i = 0; $i -lt $lines.Count; $i++) {
+        # Engine headers keep example code under '#if 0' (PushModel.h in 5.9), and its
+        # UCLASS has no generated counterpart, so it must not count as a mismatch.
+        if ($disabled -gt 0) {
+            if ($lines[$i] -match '^\s*#\s*if') { $disabled++ }
+            elseif ($lines[$i] -match '^\s*#\s*endif') { $disabled-- }
+            elseif ($disabled -eq 1 -and $lines[$i] -match '^\s*#\s*(else|elif)') { $disabled = 0 }
+            continue
+        }
+        if ($lines[$i] -match '^\s*#\s*if\s+0\b') { $disabled = 1; continue }
         if ($lines[$i] -notmatch '^UCLASS\s*\(') { continue }
 
         $depth = 0
@@ -185,7 +200,7 @@ generated from the previous version. Every UCLASS line number is off, so project
 code that includes these headers cannot compile -- and the errors point at engine
 files that are not actually the problem.
 
-FIX: Epic Games Launcher -> Unreal Engine -> 5.8 -> ... -> Verify
+FIX: Epic Games Launcher -> Unreal Engine -> $($version.MajorVersion).$($version.MinorVersion) -> ... -> Verify
 
 That repairs the mismatched files. A plain re-patch will not: the launcher already
 believes the install is current. Re-run this script afterwards to confirm.

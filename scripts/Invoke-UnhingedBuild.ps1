@@ -217,6 +217,17 @@ function Resolve-EngineDir {
         if ($match) { return $match.InstallLocation }
     }
 
+    # Per-user registrations: source builds (GUID) and installs the launcher never
+    # recorded machine-wide, such as a preview registered as plain "5.9". GetValue
+    # rather than property access, which strict mode rejects for a missing value.
+    $builds = Get-Item -LiteralPath 'HKCU:\SOFTWARE\Epic Games\Unreal Engine\Builds' -ErrorAction SilentlyContinue
+    if ($assoc -and $builds) {
+        $dir = $builds.GetValue($assoc)
+        if ($dir -and (Test-Path -LiteralPath (Join-Path $dir 'Engine\Build\Build.version'))) {
+            return $dir
+        }
+    }
+
     throw "Could not resolve an install directory for engine '$assoc'. Set it explicitly in %LOCALAPPDATA%\UnhingedSync\config.local.json as 'engineDir'."
 }
 

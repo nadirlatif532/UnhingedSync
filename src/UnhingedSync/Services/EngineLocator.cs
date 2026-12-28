@@ -58,6 +58,7 @@ public static class EngineLocator
 
         var installDir = FromRegistry(association)
             ?? FromLauncherManifest(association)
+            ?? FromUserBuilds(association)
             ?? throw new InvalidOperationException(
                 $"Could not find an installed Unreal Engine for association '{association}'. " +
                 "Install UE from the Epic Games Launcher, or set 'engineDir' in " +
@@ -147,6 +148,27 @@ public static class EngineLocator
                 $@"SOFTWARE\EpicGames\Unreal Engine\{association}");
             var dir = key?.GetValue("InstalledDirectory") as string;
             return Directory.Exists(dir) ? dir : null;
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Engines registered per user: source builds under a GUID, and installs the launcher
+    /// never recorded machine-wide, such as a preview registered as plain "5.9".
+    /// </summary>
+    private static string? FromUserBuilds(string association)
+    {
+        if (string.IsNullOrEmpty(association)) return null;
+        try
+        {
+            using var builds = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Epic Games\Unreal Engine\Builds");
+            var dir = builds?.GetValue(association) as string;
+            return dir is not null && File.Exists(Path.Combine(dir, "Engine", "Build", "Build.version"))
+                ? dir
+                : null;
         }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException)
         {
