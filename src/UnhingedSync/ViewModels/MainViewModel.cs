@@ -220,6 +220,40 @@ public sealed class MainViewModel : INotifyPropertyChanged
         set { if (Set(ref _selectedRow, value)) RaiseAllCanExecute(); }
     }
 
+    /// <summary>Records from the last reload; null when the store could not be read.</summary>
+    private List<BuildRecord>? _records;
+
+    /// <summary>Picks up an engine updated while the app was open, as the prompt asks.</summary>
+    private void RefreshEngine()
+    {
+        try
+        {
+            _engine = EngineLocator.Locate(_config);
+            OnPropertyChanged(nameof(EngineText));
+        }
+        catch (Exception e)
+        {
+            _log.Report($"Could not re-read the engine: {e.Message}");
+        }
+    }
+
+    private TeamEngine TeamEngineFrom(IEnumerable<BuildRecord> records) => TeamEngine.Resolve(
+        _config.Engine, records,
+        EngineLocator.ReadEngineAssociation(_config.ProjectRoot, _config.ProjectFile), _engine);
+
+    /// <summary>True, after telling the user, when this machine is behind the team's engine.</summary>
+    private bool PromptIfEngineOutdated(IEnumerable<BuildRecord> records)
+    {
+        var team = TeamEngineFrom(records);
+        if (team.Compare(_config.Engine, _engine) != EngineStanding.Older) return false;
+
+        var prompt = team.UpdatePrompt(_engine);
+        _log.Report(prompt);
+        SetStatus(StatusKind.Warning, "Update Unreal Engine", prompt);
+        MessageBox.Show(prompt, "Update Unreal Engine", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return true;
+    }
+
     public RelayCommand SyncAndEnsureCommand { get; }
     public RelayCommand RefreshCommand { get; }
     public RelayCommand FetchSelectedCommand { get; }
@@ -239,6 +273,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         await RunAsync("Refreshing…", async () =>
         {
+            RefreshEngine();
             WorkspaceCommit = await _dv.GetWorkspaceCommitAsync();
             Branch = await _dv.GetBranchAsync();
 
@@ -264,6 +299,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
             WorkspaceCommit = await _dv.GetWorkspaceCommitAsync();
             Branch = await _dv.GetBranchAsync();
             _log.Report($"Workspace is now on {WorkspaceCommit} ({Branch}).");
+
+            // Before looking for this commit's binaries: a machine behind the team needs to
+            // hear "update your engine", not "nothing has been published".
+            RefreshEngine();
+            if (PromptIfEngineOutdated(await _store.ReadAllAsync())) return;
 
             var record = await FindUsableRecordAsync(WorkspaceCommit);
             if (record is null)
@@ -435,6 +475,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
         await RunAsync("Building locally…", async () =>
         {
+            RefreshEngine();
+            if (PromptIfEngineOutdated(await _store.ReadAllAsync())) return;
+
             _log.Report($"── Local build of {WorkspaceCommit} ──");
             var result = await _builder.BuildAndPublishAsync(
                 _store, WorkspaceCommit.Replace("dv.commit.", ""), _log);
@@ -572,7 +615,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             record.EngineBuildId != _engine.BuildId)
         {
             _log.Report($"A build exists for {commitId} but it targets engine BuildId " +
-                        $"{record.EngineBuildId}, and this machine has {_engine.BuildId}.");
+                        $"{record.EngineBuildId}, and this machine has {_engine.BuildId}. " +
+                        "Press Build Locally to publish one for your engine.");
             return null;
         }
         return record;
@@ -590,12 +634,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
         Dictionary<string, ClaimInfo> claims;
         try
         {
-            records = (await _store.ReadAllAsync()).ToDictionary(r => r.CommitId);
+            _records = await _store.ReadAllAsync();
+            records = _records.ToDictionary(r => r.CommitId);
             claims = await _store.ActiveClaimsAsync(ClaimMaxAge);
         }
         catch (Exception e)
         {
             _log.Report($"Could not read {_store.Description}: {e.Message}");
+            _records = null;
             records = [];
             claims = [];
         }
@@ -676,13 +722,24 @@ public sealed class MainViewModel : INotifyPropertyChanged
             return;
         }
 
-        if (_config.Engine.EnforceBuildIdMatch &&
-            !string.IsNullOrEmpty(_config.Engine.ExpectedBuildId) &&
-            _config.Engine.ExpectedBuildId != _engine.BuildId)
+        // Only "behind" is a warning. Being ahead is how the team moves to a newer build.
+        if (_records is not null)
         {
-            SetStatus(StatusKind.Warning, "Engine build differs from the team's",
-                $"This machine has BuildId {_engine.BuildId}; the project expects " +
-                $"{_config.Engine.ExpectedBuildId}. Binaries will not be interchangeable.");
+            var team = TeamEngineFrom(_records);
+            if (team.Compare(_config.Engine, _engine) == EngineStanding.Older)
+            {
+                SetStatus(StatusKind.Warning, "Update Unreal Engine", team.UpdatePrompt(_engine));
+                return;
+            }
+        }
+
+        var marker = _installer.ReadInstalled();
+        if (_config.Engine.EnforceBuildIdMatch && marker is not null &&
+            !string.IsNullOrEmpty(marker.EngineBuildId) && marker.EngineBuildId != _engine.BuildId)
+        {
+            SetStatus(StatusKind.NeedsBinaries, "Your engine changed since these binaries were installed",
+                "They will not load. Press Sync & Ensure Binaries, or Build Locally if nobody has " +
+                "published for your engine yet.");
             return;
         }
 

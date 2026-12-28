@@ -10,6 +10,33 @@ namespace UnhingedSync;
 /// </summary>
 public static class SelfTest
 {
+    /// <summary>Synthetic records only, so nothing is ever written to the real bucket.</summary>
+    private static List<string> TeamEngineCases()
+    {
+        var wrong = new List<string>();
+        var floor = new Models.EngineConfig { ExpectedBuildId = "60738873" };
+
+        Models.EngineInfo Local(string id, string version = "5.9.0") => new() { BuildId = id, Version = version };
+        Models.BuildRecord Built(string id, string version = "5.9.0", string status = "success") =>
+            new() { EngineBuildId = id, EngineVersion = version, Status = status, ZipName = "x.zip" };
+
+        void Expect(string name, EngineStanding expected, string local, params Models.BuildRecord[] records)
+        {
+            var actual = TeamEngine.Resolve(floor, records, "5.9", Local(local)).Compare(floor, Local(local));
+            if (actual != expected) wrong.Add($"{name}: expected {expected}, got {actual}");
+        }
+
+        Expect("newer than the floor, nothing published", EngineStanding.Newer, "61469031");
+        Expect("behind the floor", EngineStanding.Older, "60000000");
+        Expect("behind a teammate", EngineStanding.Older, "60738873", Built("61469031"));
+        Expect("level with a teammate", EngineStanding.Match, "61469031", Built("61469031"), Built("60738873"));
+        Expect("patch release, same BuildId", EngineStanding.Match, "61469031", Built("61469031", "5.9.1"));
+        Expect("short source BuildId is older", EngineStanding.Older, "9391");
+        Expect("failed build ignored", EngineStanding.Match, "60738873", Built("61469031", status: "failed"));
+        Expect("other minor ignored", EngineStanding.Match, "60738873", Built("99999999", "5.8.3"));
+        return wrong;
+    }
+
     public static async Task<int> RunAsync(string? outputPath)
     {
         outputPath ??= Path.Combine(Path.GetTempPath(), "unhingedsync-selftest.json");
@@ -68,13 +95,20 @@ public static class SelfTest
                 {
                     engine.InstallDir, engine.Version, engine.BuildId,
                     engine.Changelist, engine.CompatibleChangelist,
-                    matchesConfig = engine.BuildId == config.Engine.ExpectedBuildId
+                    againstConfigFloor = new TeamEngine(config.Engine.ExpectedBuildId, "", "")
+                        .Compare(config.Engine, engine).ToString()
                 });
             }
             catch (Exception e)
             {
                 Record("engine.locate", false, e.Message);
             }
+        }
+
+        // --- which engine build the team is on ----------------------------------
+        {
+            var wrong = TeamEngineCases();
+            Record("engine.teamRule", wrong.Count == 0, new { wrong });
         }
 
         // --- engines available for the selector ---------------------------------

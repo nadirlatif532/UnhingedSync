@@ -41,7 +41,10 @@ public sealed class BinaryInstaller(AppConfig config)
                 $"These binaries were built against engine BuildId {record.EngineBuildId} " +
                 $"(UE {record.EngineVersion}) but this machine has {engine.BuildId} " +
                 $"(UE {engine.Version}). They would not load.\n\n" +
-                "Install the matching engine version from the Epic Games Launcher.");
+                (long.TryParse(record.EngineBuildId, out var theirs) &&
+                 long.TryParse(engine.BuildId, out var mine) && mine > theirs
+                    ? "Your engine is newer. Build this commit locally to publish binaries for it."
+                    : "Update to the latest engine release from the Epic Games Launcher."));
         }
 
         if (!File.Exists(zipPath))

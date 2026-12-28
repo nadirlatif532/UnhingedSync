@@ -110,6 +110,26 @@ public sealed class LocalBuilder(AppConfig config)
         var claimed = false;
         try
         {
+            // Checked here so --build is covered as well as the button. An older engine must
+            // never publish: a commit has one zip, so it would overwrite a newer one.
+            var engine = EngineLocator.Locate(config);
+            var team = TeamEngine.Resolve(
+                config.Engine, await store.ReadAllAsync(ct),
+                EngineLocator.ReadEngineAssociation(config.ProjectRoot, config.ProjectFile), engine);
+            var standing = team.Compare(config.Engine, engine);
+
+            if (standing == EngineStanding.Older)
+            {
+                var prompt = team.UpdatePrompt(engine);
+                log.Report(prompt);
+                return new(false, null, null, prompt);
+            }
+            if (standing == EngineStanding.Newer)
+            {
+                log.Report($"Your engine (BuildId {engine.BuildId}) is newer than the team's " +
+                           $"({team.BuildId}). Publishing this build moves the team to it.");
+            }
+
             // Tells everyone else not to spend half an hour producing the same zip. Best
             // effort still: if it fails, a duplicate build is wasteful and harmless.
             try
@@ -126,8 +146,15 @@ public sealed class LocalBuilder(AppConfig config)
             // Both paths are essential, not decorative: the script runs from an extracted
             // cache folder, so it can infer neither the project nor where to stage output.
             var result = await RunScriptAsync(
-                ["-NoSync", "-Publish", "-ProjectRoot", config.ProjectRoot, "-PublishRoot", staging],
+                // The script cannot see the bucket, so it is told which engine was vetted.
+                ["-NoSync", "-Publish", "-ProjectRoot", config.ProjectRoot, "-PublishRoot", staging,
+                 "-EngineDir", engine.InstallDir, "-ExpectedBuildId", engine.BuildId],
                 log, ct);
+
+            // A build that stopped before compiling staged nothing, and saying the upload
+            // failed would bury the real reason printed just above.
+            if (!result.Succeeded && !Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories).Any())
+                return result;
 
             var uploaded = await UploadStagingAsync(store, staging, commitShort, result.Succeeded, log, ct);
             if (uploaded is not null)

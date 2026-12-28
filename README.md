@@ -135,7 +135,7 @@ either way.
 | `projectName`, `projectFile` | Taken from the `.uproject`. |
 | `editorTarget` | From `Source/*Editor.Target.cs` if present, otherwise `<Project>Editor`. |
 | `retainBuilds` | How many builds the manual clean up keeps. Routine cleanup is the lifecycle rule. |
-| `engine.expectedBuildId` | The team's engine build. Update it in the same commit as an engine upgrade. |
+| `engine.expectedBuildId` | Oldest engine build allowed. The team's required build is the newest one a published build was made with, so this needs no edit for preview or hotfix drops. Older machines are prompted to update. |
 | `engine.enforceBuildIdMatch` | Whether a mismatched engine build blocks installing. |
 | `toolchain.compilerVersion` | `"Latest"`, or an exact MSVC version for reproducibility. |
 | `toolchain.useXge` | Incredibuild. Off by default. |

@@ -64,7 +64,9 @@ param(
     [switch] $DryRun,
     [string] $ConfigPath,
     [string] $PublishRoot,
-    [string] $ProjectRoot
+    [string] $ProjectRoot,
+    [string] $EngineDir,
+    [string] $ExpectedBuildId
 )
 
 Set-StrictMode -Version Latest
@@ -751,21 +753,27 @@ Write-Detail "Project root : $ProjectRoot"
 Write-Detail "Publish root : $PublishRootResolved$(if ($DryRun) { '  (DRY RUN - nothing will be written)' } elseif (-not $Publish) { '  (-Publish not set - nothing will be written)' })"
 Write-Detail "Machine      : $env:COMPUTERNAME"
 
-$engineDir = Resolve-EngineDir
+if (-not $EngineDir) { $EngineDir = Resolve-EngineDir }
 $engine    = Get-EngineBuildId -EngineDir $engineDir
 Write-Step "Engine $($engine.Version) (BuildId $($engine.BuildId), CL $($engine.Changelist))"
 Write-Detail "Location: $engineDir"
 
-if ($Config.engine.enforceBuildIdMatch -and $Config.engine.expectedBuildId -and
-    $engine.BuildId -ne $Config.engine.expectedBuildId) {
+# The app passes the BuildId it checked against the team's published builds, matched
+# exactly. Run by hand, the config value is only a floor: newer engines are allowed.
+$mismatch = if ($ExpectedBuildId) {
+    $engine.BuildId -ne $ExpectedBuildId
+} else {
+    $ExpectedBuildId = $Config.engine.expectedBuildId
+    $ExpectedBuildId -and ([long] $engine.BuildId -lt [long] $ExpectedBuildId)
+}
+
+if ($Config.engine.enforceBuildIdMatch -and $mismatch) {
     throw @"
 Engine BuildId mismatch.
   This host : $($engine.BuildId)  (UE $($engine.Version))
-  Expected  : $($Config.engine.expectedBuildId)
+  Required  : $ExpectedBuildId
 
-Binaries built here would not load for the team. Either install the matching
-engine version, or update 'engine.expectedBuildId' in Tools/unhingedsync.json if
-the whole team is moving to this engine together.
+Update Unreal Engine to the latest release in the Epic Games Launcher and try again.
 "@
 }
 
